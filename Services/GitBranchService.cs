@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using BranchStatus.Models;
 using BranchStatus.Utilities;
 
@@ -13,8 +14,19 @@ public sealed class GitBranchService
     {
         var repoRoot = await ResolveRepositoryRootAsync(cancellationToken).ConfigureAwait(false);
 
+        await EnsureRemoteExistsAsync("origin", repoRoot, cancellationToken).ConfigureAwait(false);
+
+        Exception? fetchFailure = null;
+
         // Refresh remote metadata so the table reflects the latest activity.
-        await RunGitAsync("fetch origin --prune --quiet", repoRoot, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await RunGitAsync("fetch origin --prune --quiet", repoRoot, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            fetchFailure = ex;
+        }
 
         const string format = "%(refname:short)%00%(committerdate:iso8601)%00%(authorname)%00%(authoremail)";
         var rawBranches = await RunGitAsync(
@@ -22,8 +34,15 @@ public sealed class GitBranchService
             repoRoot,
             cancellationToken).ConfigureAwait(false);
 
-        var parsedBranches = ParseBranches(rawBranches);
-        return BranchListUtilities.SortByLastCommit(parsedBranches);
+        var parsedBranches = ParseBranches(rawBranches).ToArray();
+        var sortedBranches = BranchListUtilities.SortByLastCommit(parsedBranches);
+
+        if (sortedBranches.Count == 0 && fetchFailure is not null)
+        {
+            throw fetchFailure;
+        }
+
+        return sortedBranches;
     }
 
     private static async Task<string> ResolveRepositoryRootAsync(CancellationToken cancellationToken)
@@ -41,6 +60,19 @@ public sealed class GitBranchService
         }
 
         return repositoryPath;
+    }
+
+    private static async Task EnsureRemoteExistsAsync(string remoteName, string repoRoot, CancellationToken cancellationToken)
+    {
+        var output = await RunGitAsync("remote", repoRoot, cancellationToken).ConfigureAwait(false);
+
+        var remotes = output
+            .Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (!remotes.Any(remote => string.Equals(remote, remoteName, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException($"The current repository does not define a remote named '{remoteName}'.");
+        }
     }
 
     private static IEnumerable<GitBranchInfo> ParseBranches(string rawOutput)
@@ -117,6 +149,8 @@ public sealed class GitBranchService
             UseShellExecute = false,
             CreateNoWindow = true
         };
+
+        startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
 
         using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = false };
 
