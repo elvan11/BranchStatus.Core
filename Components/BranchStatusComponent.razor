@@ -4,11 +4,7 @@
 
 @if (_isLoading)
 {
-    <Padder Padding="@_padding">
-        <Columns Expand="false">
-            <RazorConsole.Components.Spinner SpinnerType="Spectre.Console.Spinner.Known.Dots" Message="Fetching branches…" />
-        </Columns>
-    </Padder>
+    <Spinner Message="Fetching branches…" />
 }
 else if (!string.IsNullOrWhiteSpace(_error))
 {
@@ -24,9 +20,25 @@ else if (_allBranches.Count == 0)
 }
 else
 {
-    <SpectreTable Title="origin branches" Expand="true">
-        @RenderTable
-    </SpectreTable>
+    <table class="table" data-expand="true" data-title="origin branches" data-border="Heavy">
+        <thead>
+            <tr>
+                <th data-align="left">Branch</th>
+                <th data-align="left">Author</th>
+                <th data-align="right">Last Modified</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var branch in _paginator.VisibleBranches)
+            {
+                <tr>
+                    <td>@Spectre.Console.Markup.Escape(branch.Name)</td>
+                    <td>@Spectre.Console.Markup.Escape(branch.Author)</td>
+                    <td>@branch.LastCommitDateUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
 
     @if (_paginator.HasMore)
     {
@@ -45,60 +57,33 @@ else
     private IReadOnlyList<GitBranchInfo> _allBranches = Array.Empty<GitBranchInfo>();
     private BranchListPaginator _paginator = new(Array.Empty<GitBranchInfo>(), BranchDisplayOptions.PageSize);
     private bool _isLoading = true;
+    private bool _hasLoadedOnce = false;
     private string? _error;
 
     [Inject]
     public GitBranchService BranchService { get; set; } = default!;
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        try
+        if (firstRender && !_hasLoadedOnce)
         {
-            var branches = await BranchService.FetchRemoteBranchesAsync(_loadCts.Token).ConfigureAwait(false);
-            _allBranches = branches;
-            _paginator = new BranchListPaginator(branches, BranchDisplayOptions.PageSize);
+            _hasLoadedOnce = true;
+            try
+            {
+                var branches = await BranchService.FetchRemoteBranchesAsync(_loadCts.Token);
+                _allBranches = branches;
+                _paginator = new BranchListPaginator(branches, BranchDisplayOptions.PageSize);
+            }
+            catch (Exception ex)
+            {
+                _error = ex.Message;
+            }
+            finally
+            {
+                _isLoading = false;
+                StateHasChanged();
+            }
         }
-        catch (Exception ex)
-        {
-            _error = ex.Message;
-        }
-        finally
-        {
-            _isLoading = false;
-            await InvokeAsync(StateHasChanged).ConfigureAwait(false);
-        }
-    }
-
-    private RenderFragment RenderTable => builder =>
-    {
-        var visible = _paginator.VisibleBranches;
-        var markup = BuildTableMarkup(visible);
-        builder.AddMarkupContent(0, markup);
-    };
-
-    private static string BuildTableMarkup(IReadOnlyList<GitBranchInfo> branches)
-    {
-        var buffer = new StringBuilder();
-        buffer.Append("<thead><tr>")
-              .Append("<th>Branch</th>")
-              .Append("<th>Author</th>")
-              .Append("<th>Last Modified</th>")
-              .Append("</tr></thead><tbody>");
-
-        foreach (var branch in branches)
-        {
-            buffer.Append("<tr>")
-                  .Append("<td>")
-                  .Append(WebUtility.HtmlEncode(branch.Name))
-                  .Append("</td><td>")
-                  .Append(WebUtility.HtmlEncode(branch.Author))
-                  .Append("</td><td>")
-                  .Append(WebUtility.HtmlEncode(branch.LastCommitDateUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture)))
-                  .Append("</td></tr>");
-        }
-
-        buffer.Append("</tbody>");
-        return buffer.ToString();
     }
 
     private void ShowMore()
